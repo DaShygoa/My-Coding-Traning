@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>简易留言板</title>
+    <link rel="stylesheet" href="message.css">
+
+</head>
+<body>
+    <div id="board-area"></div>
+  
+  <script>
+        // 多留言板容器
+        var boardArea = document.getElementById('board-area');
+        var boardCount = 0;
+
+        function createBoard() {
+            boardCount++;
+            var board = document.createElement('div');
+            board.className = 'container draggable-board';
+            board.style.position = 'absolute';
+            board.style.top = (40 + boardCount * 30) + 'px';
+            board.style.left = (40 + boardCount * 30) + 'px';
+            board.style.width = '600px';
+            board.style.height = '500px';
+            board.style.minWidth = '400px';
+            board.style.minHeight = '500px';
+            board.setAttribute('data-board-id', boardCount);
+            // 添加右下角拖拽调整大小控件
+            var resizeHandle = document.createElement('div');
+            resizeHandle.className = 'resize-handle';
+            resizeHandle.style.position = 'absolute';
+            resizeHandle.style.right = '2px';
+            resizeHandle.style.bottom = '2px';
+            resizeHandle.style.width = '18px';
+            resizeHandle.style.height = '18px';
+            resizeHandle.style.cursor = 'se-resize';
+            resizeHandle.style.background = 'rgba(0,0,0,0.08)';
+            resizeHandle.style.borderRadius = '4px';
+            resizeHandle.style.zIndex = '10';
+            resizeHandle.innerHTML = '<svg width="18" height="18"><polyline points="4,14 14,14 14,4" style="fill:none;stroke:#888;stroke-width:2"/></svg>';
+            board.appendChild(resizeHandle);
+
+            var isResizing = false, startX = 0, startY = 0, startW = 0, startH = 0;
+            resizeHandle.onmousedown = function(e) {
+                e.stopPropagation();
+                isResizing = true;
+                startX = e.clientX;
+                startY = e.clientY;
+                startW = board.offsetWidth;
+                startH = board.offsetHeight;
+                document.body.style.userSelect = 'none';
+            };
+            document.addEventListener('mousemove', function(e) {
+                if (isResizing) {
+                    var winW = window.innerWidth;
+                    var winH = window.innerHeight;
+                    var minW = 400, minH = 300;
+                    var newW = Math.max(minW, Math.min(winW - board.offsetLeft, startW + (e.clientX - startX)));
+                    var newH = Math.max(minH, Math.min(winH - board.offsetTop, startH + (e.clientY - startY)));
+                    board.style.width = newW + 'px';
+                    board.style.height = newH + 'px';
+                }
+            });
+            document.addEventListener('mouseup', function() {
+                isResizing = false;
+                document.body.style.userSelect = '';
+            });
+
+            // 标题栏
+            var header = document.createElement('div');
+            header.className = 'board-header';
+            header.style.display = 'flex';
+            header.style.justifyContent = 'space-between';
+            header.style.alignItems = 'center';
+            header.style.marginBottom = '10px';
+
+            var title = document.createElement('input');
+            title.type = 'text';
+            title.value = '✨ 留言板 ✨';
+            title.placeholder = '请输入标题';
+            title.className = 'board-title-input';
+            title.style.flex = '1';
+            title.style.fontSize = '20px';
+            title.style.margin = '0';
+            title.style.border = 'none';
+            title.style.background = 'transparent';
+            title.style.textAlign = 'center';
+            title.style.fontWeight = 'bold';
+            title.style.outline = 'none';
+            title.oninput = function() {
+                // 可扩展保存标题逻辑
+            };
+
+            var btnGroup = document.createElement('div');
+            btnGroup.style.display = 'flex';
+            btnGroup.style.gap = '8px';
+
+            var addBtn = document.createElement('button');
+            addBtn.innerHTML = '+';
+            addBtn.title = '新增留言板';
+            addBtn.className = 'board-add';
+            addBtn.style.fontSize = '18px';
+            addBtn.style.width = '32px';
+            addBtn.style.height = '32px';
+            addBtn.style.borderRadius = '50%';
+            addBtn.style.border = 'none';
+            addBtn.style.background = '#e0f7fa';
+            addBtn.style.cursor = 'pointer';
+            addBtn.onclick = function(e) {
+                e.stopPropagation();
+                createBoard();
+                updateRemoveBtns();
+            };
+            btnGroup.appendChild(addBtn);
+
+            var removeBtn = document.createElement('button');
+            removeBtn.innerHTML = '-';
+            removeBtn.title = '关闭留言板';
+            removeBtn.className = 'board-remove';
+            removeBtn.style.fontSize = '18px';
+            removeBtn.style.width = '32px';
+            removeBtn.style.height = '32px';
+            removeBtn.style.borderRadius = '50%';
+            removeBtn.style.border = 'none';
+            removeBtn.style.background = '#ffe0e0';
+            removeBtn.style.cursor = 'pointer';
+            removeBtn.style.display = 'none';
+            removeBtn.onclick = function(e) {
+                e.stopPropagation();
+                if (document.querySelectorAll('.draggable-board').length > 1) {
+                    if (confirm('确定要关闭该留言板吗？关闭后内容将丢失！')) {
+                        boardArea.removeChild(board);
+                        updateRemoveBtns();
+                    }
+                }
+            };
+            btnGroup.appendChild(removeBtn);
+
+            header.appendChild(title);
+            header.appendChild(btnGroup);
+            board.appendChild(header);
+
+            // 留言区
+            var ul = document.createElement('ul');
+            board.appendChild(ul);
+
+            // 输入区
+            var inputBox = document.createElement('div');
+            inputBox.className = 'input-box';
+            inputBox.innerHTML = `
+                <div class="toolbar">
+                        <button type="button" class="btn-emoji" title="插入表情">😊</button>
+                        <label class="tool-btn" title="插入图片">
+                            🖼️<input type="file" class="file-image" accept="image/*" hidden>
+                        </label>
+                        <label class="tool-btn" title="插入文件">
+                            📎<input type="file" class="file-doc" hidden>
+                        </label>
+                </div>
+                <div class="emoji-picker" style="display:none;">
+                        <span>😀</span><span>😂</span><span>😍</span><span>😭</span><span>😡</span><span>👍</span><span>🎉</span><span>🌹</span><span>🙏</span><span>👻</span>
+                </div>
+                <textarea placeholder="说点什么吧..."></textarea>
+                <div class="preview-area"></div>
+                <button class="sub">发布留言</button>
+            `;
+            board.appendChild(inputBox);
+
+            // 交互逻辑
+            var btn = inputBox.querySelector('.sub');
+            var text = inputBox.querySelector('textarea');
+            var btnEmoji = inputBox.querySelector('.btn-emoji');
+            var emojiPicker = inputBox.querySelector('.emoji-picker');
+            var fileImage = inputBox.querySelector('.file-image');
+            var fileDoc = inputBox.querySelector('.file-doc');
+            var previewArea = inputBox.querySelector('.preview-area');
+            var currentImage = null;
+            var currentFile = null;
+
+            btnEmoji.onclick = function() {
+                emojiPicker.style.display = emojiPicker.style.display === 'none' ? 'block' : 'none';
+            };
+            var emojis = emojiPicker.querySelectorAll('span');
+            for (var i = 0; i < emojis.length; i++) {
+                emojis[i].onclick = function() {
+                    text.value += this.innerHTML;
+                    emojiPicker.style.display = 'none';
+                    text.focus();
+                }
+            }
+            var fileBlob = null;
+            fileImage.onchange = function() {
+                var file = this.files[0];
+                if (file) {
+                    var reader = new FileReader();
+                    reader.onload = function(e) {
+                        currentImage = e.target.result;
+                        updatePreview();
+                    }
+                    reader.readAsDataURL(file);
+                }
+            };
+            fileDoc.onchange = function() {
+                var file = this.files[0];
+                if (file) {
+                    currentFile = file.name;
+                    fileBlob = file;
+                    updatePreview();
+                }
+            };
+            function updatePreview() {
+                previewArea.innerHTML = '';
+                if (currentImage) {
+                    var div = document.createElement('div');
+                    div.className = 'preview-item';
+                    div.innerHTML = '<img src="' + currentImage + '" style="max-width:100%;max-height:60px;object-fit:contain;">';
+                    previewArea.appendChild(div);
+                }
+                if (currentFile && fileBlob) {
+                    var a = document.createElement('a');
+                    a.style.fontSize = '12px';
+                    a.style.color = '#666';
+                    a.style.padding = '5px';
+                    a.style.border = '1px solid #ddd';
+                    a.style.borderRadius = '4px';
+                    a.style.display = 'inline-block';
+                    a.style.maxWidth = '180px';
+                    a.style.overflow = 'hidden';
+                    a.style.textOverflow = 'ellipsis';
+                    a.style.whiteSpace = 'nowrap';
+                    a.innerHTML = '📎 ' + currentFile;
+                    a.href = URL.createObjectURL(fileBlob);
+                    a.download = currentFile;
+                    a.target = '_blank';
+                    previewArea.appendChild(a);
+                }
+            }
+            btn.onclick = function() {
+                if (text.value.trim() == '' && !currentImage && !currentFile) {
+                    alert('请输入内容或选择文件');
+                    return false;
+                } else {
+                    var li = document.createElement('li');
+                    var contentDiv = document.createElement('div');
+                    contentDiv.className = 'content';
+                    contentDiv.innerText = text.value;
+                    contentDiv.style.wordBreak = 'break-all';
+                    contentDiv.style.maxWidth = '100%';
+                    li.appendChild(contentDiv);
+                    if (currentImage) {
+                        var img = document.createElement('img');
+                        img.src = currentImage;
+                        img.style.maxWidth = '100%';
+                        img.style.height = 'auto';
+                        img.style.objectFit = 'contain';
+                        li.appendChild(img);
+                    }
+                    if (currentFile && fileBlob) {
+                        var fileInfo = document.createElement('div');
+                        fileInfo.style.marginTop = '10px';
+                        fileInfo.style.fontSize = '12px';
+                        fileInfo.style.color = '#666';
+                        var a = document.createElement('a');
+                        a.innerHTML = '📎 附件: ' + currentFile;
+                        a.href = URL.createObjectURL(fileBlob);
+                        a.download = currentFile;
+                        a.target = '_blank';
+                        a.style.color = '#666';
+                        a.style.textDecoration = 'underline';
+                        fileInfo.appendChild(a);
+                        li.appendChild(fileInfo);
+                    }
+                    // 添加留言时间
+                    var timeDiv = document.createElement('div');
+                    timeDiv.className = 'msg-time';
+                    var now = new Date();
+                    var timeStr = now.getFullYear() + '-' + (now.getMonth()+1).toString().padStart(2,'0') + '-' + now.getDate().toString().padStart(2,'0') + ' ' + now.getHours().toString().padStart(2,'0') + ':' + now.getMinutes().toString().padStart(2,'0') + ':' + now.getSeconds().toString().padStart(2,'0');
+                    timeDiv.innerHTML = '🕒 ' + timeStr;
+                    timeDiv.style.fontSize = '12px';
+                    timeDiv.style.color = '#aaa';
+                    timeDiv.style.marginTop = '8px';
+                    li.appendChild(timeDiv);
+
+                    // 追加回复功能
+                    var replyArea = document.createElement('div');
+                    replyArea.className = 'reply-area';
+                    replyArea.style.marginTop = '10px';
+                    var replyList = document.createElement('div');
+                    replyList.className = 'reply-list';
+                    replyArea.appendChild(replyList);
+                    var replyInput = document.createElement('input');
+                    replyInput.type = 'text';
+                    replyInput.placeholder = '回复内容...';
+                    replyInput.className = 'reply-input';
+                    replyInput.style.width = '70%';
+                    replyInput.style.marginRight = '8px';
+                    var replyBtn = document.createElement('button');
+                    replyBtn.innerText = '回复';
+                    replyBtn.className = 'reply-btn';
+                    replyBtn.style.fontSize = '12px';
+                    replyBtn.style.padding = '2px 8px';
+                    replyBtn.style.borderRadius = '4px';
+                    replyBtn.style.border = 'none';
+                    replyBtn.style.background = '#e0f7fa';
+                    replyBtn.style.cursor = 'pointer';
+                    replyBtn.onclick = function() {
+                        var val = replyInput.value.trim();
+                        if (val) {
+                            var replyItem = document.createElement('div');
+                            var replyTime = new Date();
+                            var replyTimeStr = replyTime.getFullYear() + '-' + (replyTime.getMonth()+1).toString().padStart(2,'0') + '-' + replyTime.getDate().toString().padStart(2,'0') + ' ' + replyTime.getHours().toString().padStart(2,'0') + ':' + replyTime.getMinutes().toString().padStart(2,'0') + ':' + replyTime.getSeconds().toString().padStart(2,'0');
+                            replyItem.innerHTML = '<span style="color:#333;">' + val + '</span> <span style="color:#aaa;font-size:11px;">(' + replyTimeStr + ')</span>';
+                            replyItem.style.marginTop = '4px';
+                            replyList.appendChild(replyItem);
+                            replyInput.value = '';
+                        }
+                    };
+                    replyArea.appendChild(replyInput);
+                    replyArea.appendChild(replyBtn);
+                    li.appendChild(replyArea);
+
+                    var button = document.createElement('button');
+                    button.className = 'remove';
+                    button.innerHTML = '删除';
+                    button.onclick = function() {
+                        ul.removeChild(this.parentNode);
+                    };
+                    li.appendChild(button);
+                    ul.insertBefore(li, ul.children[0]);
+                    text.value = '';
+                    fileImage.value = '';
+                    fileDoc.value = '';
+                    currentImage = null;
+                    currentFile = null;
+                    fileBlob = null;
+                    updatePreview();
+                }
+            };
+
+            // 拖动功能
+            var isDragging = false, offsetX = 0, offsetY = 0;
+            header.onmousedown = function(e) {
+                isDragging = true;
+                var rect = board.getBoundingClientRect();
+                offsetX = e.clientX - rect.left;
+                offsetY = e.clientY - rect.top;
+                document.body.style.userSelect = 'none';
+            };
+            document.addEventListener('mousemove', function(e) {
+                if (isDragging) {
+                    var winW = window.innerWidth;
+                    var winH = window.innerHeight;
+                    var boardW = board.offsetWidth;
+                    var boardH = board.offsetHeight;
+                    var left = e.clientX - offsetX;
+                    var top = e.clientY - offsetY;
+                    // 限制边界
+                    left = Math.max(0, Math.min(left, winW - boardW));
+                    top = Math.max(0, Math.min(top, winH - boardH));
+                    // 自动吸附
+                    var snap = 20;
+                    if (left < snap) left = 0;
+                    if (winW - boardW - left < snap) left = winW - boardW;
+                    if (top < snap) top = 0;
+                    if (winH - boardH - top < snap) top = winH - boardH;
+                    board.style.left = left + 'px';
+                    board.style.top = top + 'px';
+                }
+            });
+            document.addEventListener('mouseup', function() {
+                isDragging = false;
+                document.body.style.userSelect = '';
+            });
+
+            boardArea.appendChild(board);
+            updateRemoveBtns();
+        }
+
+        function updateRemoveBtns() {
+            var boards = document.querySelectorAll('.draggable-board');
+            boards.forEach(function(board) {
+                var removeBtn = board.querySelector('.board-remove');
+                if (boards.length > 1) {
+                    removeBtn.style.display = '';
+                } else {
+                    removeBtn.style.display = 'none';
+                }
+            });
+        }
+
+        // 初始化第一个留言板
+        createBoard();
+  </script>
+</body>
+</html>
