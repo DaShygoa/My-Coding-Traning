@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cursor moving path</title>
+    <style>
+        /*
+            说明：本文件的样式为简单 demo 布局。
+            - .stage: 主容器（参考视口大小）
+            - .btn: 可拖拽按钮样式
+            - #pathSvg: SVG 层用于绘制拖拽路径（pointer 路径）
+            - .pathLine: 绘制路径的 polyline 样式
+            - .finishedPath: 已完成路径样式（保留但弱化显示）
+            这些注释帮助理解样式的用途并便于维护。
+        */
+        html,body{height:100%;margin:0;padding:0;font-family:Arial, Helvetica, sans-serif}
+        .stage{position:relative;width:100%;height:100vh;background:linear-gradient(180deg,#f7f9fc,#e9f0f8);overflow:hidden}
+        .btn{position:absolute;padding:14px 22px;border-radius:6px;border:1px solid #888;background:#fff;box-shadow:0 2px 4px rgba(0,0,0,0.12);cursor:grab;user-select:none;z-index:30;touch-action:none}
+        .btn.dragging{z-index:60;transform:translateZ(0)}
+        .btn:active{cursor:grabbing}
+        #draggable{left:40px;top:120px}
+        #target{right:40px;top:120px}
+        /* 高亮目标：不改变尺寸，仅通过投影和边框颜色提示 */
+        #target.highlight{box-shadow:0 0 12px 4px rgba(0,120,255,0.18);border-color:#1976d2}
+        /* Make the draggable move smoothly when snapping */
+        .snapping{transition:left 220ms ease, top 220ms ease, transform 160ms ease}
+        /* Overlay for path */
+        #pathSvg{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:20}
+        /* polyline style */
+        .pathLine{fill:none;stroke:#ff6b6b;stroke-width:3;stroke-linecap:round;stroke-linejoin:round;opacity:0.95;transition:opacity 300ms ease}
+        /* small dot follows pointer while dragging */
+        .pointerDot{fill:#1e90ff;stroke:#fff;stroke-width:2}
+        /* Fade animation for path when drag ends */
+        .pathFade { transition: opacity 320ms ease; opacity: 0; }
+        /* finished path style */
+        .finishedPath { opacity: 0.75; stroke-width: 2; }
+        /* reset button minor style */
+        #resetBtn{padding:8px 12px;font-size:14px;display:none;z-index:40}
+    </style>
+</head>
+<body>
+    <div class="stage" id="stage">
+        <button id="draggable" class="btn">拖拽我</button>
+        <button id="target" class="btn">放在这里</button>
+        <button id="resetBtn" class="btn" style="display:none;">复位</button>
+        <svg id="pathSvg" xmlns="http://www.w3.org/2000/svg">
+            <polyline id="pathLine" class="pathLine" points="" />
+            <circle id="pointerDot" r="6" class="pointerDot" cx="-100" cy="-100" />
+        </svg>
+    </div>
+    
+    <script>
+        (function(){
+            /*
+                本脚本提供：
+                - 一个可拖拽按钮（#draggable）和一个吸附目标（#target）
+                - 在拖拽过程中用 SVG polyline 动态绘制鼠标/手指轨迹
+                - 当拖拽结束靠近 target（小于 SNAP_THRESHOLD）时，自动吸附并弹出复位按钮（#resetBtn），保留路径
+                - 若未靠近 target，则淡出当前路径并在短时间后移除，同时自动复位按钮到初始相对位置
+                - 使用归一化的位置（百分比）存储初始位置，支持窗口 resize 后保持相对布局
+                代码结构（从上到下）：
+                1. DOM 节点缓存
+                2. 状态变量/常量
+                3. 辅助函数（坐标转换、创建 polyline 等）
+                4. 事件处理（pointerdown/pointermove/pointerup/pointercancel）
+            */
+            // -------------------------------
+            // DOM 节点引用（元素缓存）
+            // -------------------------------
+            // draggable: 可拖拽按钮（左侧）
+            const draggable = document.getElementById('draggable');
+            // target: 吸附目标（右侧）
+            const target = document.getElementById('target');
+            // svg: 用于绘制路径的 svg 容器
+            const svg = document.getElementById('pathSvg');
+            // pathLine: 用来绘制当前跟随指针的 polyline（仅用于占位/备用）
+            const pathLine = document.getElementById('pathLine');
+            // dot: 小圆点，用于实时跟随指针位置
+            const dot = document.getElementById('pointerDot');
+            // stage: 外层容器（用于计算本地坐标）
+            const stage = document.getElementById('stage');
+            // resetBtn: 拖拽成功（吸附到目标）后显示的复位按钮
+            const resetBtn = document.getElementById('resetBtn');
+
+            // -------------------------------
+            // 状态变量与常量
+            // -------------------------------
+            // dragging: 是否正在拖拽中
+            let dragging = false;
+            // points: 总体记录的 pointer 点（若需要可用于回放/分析）
+            let points = [];
+            // currentPolyline: 当前正在绘制的 SVG polyline 节点（每次拖拽一个）
+            let currentPolyline = null;
+            // currentPoints: 当前 polyline 对应的本地坐标点数组
+            let currentPoints = [];
+            // polylines: 历史已完成的 polyline 节点列表（保留到 DOM）
+            let polylines = [];
+            // offsetX/offsetY: 鼠标指针相对于元素左上角的偏移（px），用于使拖动时元素不跳动
+            let offsetX = 0, offsetY = 0;
+            // pointerId: 当前的 pointer id，用于在多指场景中判断事件归属
+            let pointerId = null;
+            // snapped: 是否处于“已吸附”状态（需要复位按钮来复位）
+            let snapped = false;
+            // 配置常量：吸附阈值（像素）和每条路径最大点数（避免过多折点性能问题）
+            const SNAP_THRESHOLD = 90; // px
+            const MAX_POINTS = 300;
+
+            // helper: 将数值转换为 SVG polyline 所需 "x,y" 字符串
+            function svgPoint(x,y){ return x + ',' + y; }
+
+            // 当 stage 尺寸变化时，更新 svg 宽高以保持覆盖一致
+            function updateSvgSize(){
+                svg.setAttribute('width', stage.clientWidth);
+                svg.setAttribute('height', stage.clientHeight);
+            }
+            window.addEventListener('resize', ()=>{ updateSvgSize(); applyNormalizedPositions(); });
+            updateSvgSize();
+
+            // 计算元素的中心点（client 坐标系）和其他 bounding 信息
+            function getCenterRect(el){
+                const r = el.getBoundingClientRect();
+                return {x: r.left + r.width/2, y: r.top + r.height/2, left: r.left, top: r.top, width: r.width, height: r.height };
+            }
+
+            // normalized positions (percent) for each button's top-left relative to stage
+            let initPos = {
+                draggable: {leftPct: 0, topPct: 0},
+                target: {leftPct: 0, topPct: 0}
+            };
+
+            // 将 normalize（百分比）位置应用到元素，这样当舞台大小变化时能保持相对位置
+            function applyNormalizedPositions(){
+                const stageRect = stage.getBoundingClientRect();
+                // apply for draggable
+                const dLeftClient = stageRect.left + initPos.draggable.leftPct * stageRect.width;
+                const dTopClient = stageRect.top + initPos.draggable.topPct * stageRect.height;
+                setButtonPositionFromClient(draggable, dLeftClient, dTopClient);
+                // apply for target
+                const tLeftClient = stageRect.left + initPos.target.leftPct * stageRect.width;
+                const tTopClient = stageRect.top + initPos.target.topPct * stageRect.height;
+                setButtonPositionFromClient(target, tLeftClient, tTopClient);
+                // reposition reset button if visible
+                if(resetBtn.style.display !== 'none') showResetButton();
+            }
+
+            // 将 client 坐标转换为 stage 的本地坐标并设置元素位置
+            function setButtonPositionFromClient(el, clientX, clientY){
+                const stageRect = stage.getBoundingClientRect();
+                const localX = clientX - stageRect.left;
+                const localY = clientY - stageRect.top;
+                el.style.left = localX + 'px';
+                el.style.top = localY + 'px';
+            }
+
+            // client 坐标转为舞台局部坐标（便于放入 SVG 的 offsets 等）
+            function toLocalCoords(clientX, clientY){
+                const rect = stage.getBoundingClientRect();
+                return {x: clientX - rect.left, y: clientY - rect.top};
+            }
+
+            // 创建一个新的 SVG polyline 节点（用于当前拖拽路径绘制）
+            function createPolyline(){
+                const p = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+                p.setAttribute('class', 'pathLine');
+                p.setAttribute('points', '');
+                return p;
+            }
+
+            // 将 pointer 点添加到当前 polyline，并更新小圆点位置
+            function addPathPoint(clientX, clientY){
+                const p = toLocalCoords(clientX, clientY);
+                // record both in overall array and current polyline
+                points.push(p);
+                if(points.length > MAX_POINTS){ points.shift(); }
+                if(currentPolyline){
+                    currentPoints.push(p);
+                    if(currentPoints.length > MAX_POINTS){ currentPoints.shift(); }
+                    currentPolyline.setAttribute('points', currentPoints.map(pt => svgPoint(pt.x, pt.y)).join(' '));
+                }
+                dot.setAttribute('cx', p.x);
+                dot.setAttribute('cy', p.y);
+            }
+
+            // 清理当前绘制路径（将其标记为完成并保留在 DOM 中），并重置小圆点
+            function clearCurrentPath(){
+                // remove only the current polyline (but keep others)
+                if(currentPolyline){
+                    // leave it in svg; optionally mark as finished
+                    currentPolyline.classList.add('finishedPath');
+                    polylines.push(currentPolyline);
+                    currentPolyline = null;
+                    currentPoints = [];
+                }
+                dot.setAttribute('cx', -100);
+                dot.setAttribute('cy', -100);
+            }
+
+            // 显示复位按钮，并定位到目标附近
+            function showResetButton(){
+                // position reset button near target
+                resetBtn.style.display = 'block';
+                const tr = target.getBoundingClientRect();
+                // place above and to the right of target
+                const btnClientX = tr.right - resetBtn.offsetWidth - 8;
+                const btnClientY = tr.top - resetBtn.offsetHeight - 8;
+                setButtonPositionFromClient(resetBtn, btnClientX, btnClientY);
+            }
+
+            // 隐藏复位按钮
+            function hideResetButton(){
+                resetBtn.style.display = 'none';
+            }
+
+            // 将 draggable 复位到初始位置（以百分比为准），并隐藏复位按钮
+            function resetToInitial(){
+                // animate back to initial proportional position
+                draggable.classList.add('snapping');
+                const stageRect = stage.getBoundingClientRect();
+                const newLeftClient = stageRect.left + initPos.draggable.leftPct * stageRect.width;
+                const newTopClient = stageRect.top + initPos.draggable.topPct * stageRect.height;
+                setTimeout(()=>{ setButtonPositionFromClient(draggable, newLeftClient, newTopClient); }, 10);
+                hideResetButton();
+                snapped = false;
+            }
+
+            // 开始拖拽
+            // 处理 pointerdown，记录偏移、设置捕获、创建路径并开始监听 move/up 事件
+            function startDrag(e){
+                e.preventDefault();
+                const rect = draggable.getBoundingClientRect();
+                offsetX = e.clientX - rect.left;
+                offsetY = e.clientY - rect.top;
+                dragging = true;
+                pointerId = e.pointerId;
+                // remove snapping transition while directly dragging
+                draggable.classList.remove('snapping');
+                draggable.classList.add('dragging');
+                draggable.setPointerCapture(pointerId);
+                // if a reset button is visible, hide it when new drag begins
+                hideResetButton();
+                snapped = false;
+                // start a new path for this drag
+                currentPolyline = createPolyline();
+                svg.appendChild(currentPolyline);
+                currentPoints = [];
+                addPathPoint(e.clientX, e.clientY);
+                document.addEventListener('pointermove', onPointerMove);
+                document.addEventListener('pointerup', onPointerUp);
+                document.addEventListener('pointercancel', onPointerUp);
+            }
+
+            // 拖拽过程中（pointermove），负责更新元素的位置并记录路径点
+            function onPointerMove(e){
+                if(!dragging || e.pointerId !== pointerId) return;
+                e.preventDefault();
+                const newLeft = e.clientX - offsetX;
+                const newTop = e.clientY - offsetY;
+                // keep within stage
+                const stageRect = stage.getBoundingClientRect();
+                const elRect = draggable.getBoundingClientRect();
+                const minLeft = stageRect.left;
+                const minTop = stageRect.top;
+                const maxLeft = stageRect.right - elRect.width;
+                const maxTop = stageRect.bottom - elRect.height;
+                const clampedLeft = Math.min(maxLeft, Math.max(minLeft, newLeft));
+                const clampedTop = Math.min(maxTop, Math.max(minTop, newTop));
+                setButtonPositionFromClient(draggable, clampedLeft, clampedTop);
+
+                // add to path
+                addPathPoint(e.clientX, e.clientY);
+
+                // check proximity and highlight target
+                const dCenter = getCenterRect(draggable);
+                const tCenter = getCenterRect(target);
+                const dx = dCenter.x - tCenter.x;
+                const dy = dCenter.y - tCenter.y;
+                const dist = Math.sqrt(dx*dx + dy*dy);
+                if(dist < SNAP_THRESHOLD){
+                    target.classList.add('highlight');
+                } else {
+                    target.classList.remove('highlight');
+                }
+            }
+
+            // 结束拖拽（pointerup 或 pointercancel）
+            // 判断是否处于吸附范围，若吸附则保留路径并显示复位按钮；否则移除当前路径并复位位置
+            function onPointerUp(e){
+                if(!dragging || e.pointerId !== pointerId) return;
+                dragging = false;
+                draggable.classList.remove('dragging');
+                draggable.releasePointerCapture(pointerId);
+                document.removeEventListener('pointermove', onPointerMove);
+                document.removeEventListener('pointerup', onPointerUp);
+                document.removeEventListener('pointercancel', onPointerUp);
+                // snap check
+                const dCenter = getCenterRect(draggable);
+                const tCenter = getCenterRect(target);
+                const dx = dCenter.x - tCenter.x;
+                const dy = dCenter.y - tCenter.y;
+                const dist = Math.sqrt(dx*dx + dy*dy);
+                target.classList.remove('highlight');
+                if(dist < SNAP_THRESHOLD){
+                    // snapped: animate to target center and show reset button
+                    snapped = true;
+                    draggable.classList.add('snapping');
+                    const newLeftClient = tCenter.x - draggable.getBoundingClientRect().width/2;
+                    const newTopClient = tCenter.y - draggable.getBoundingClientRect().height/2;
+                    setTimeout(()=>{
+                        setButtonPositionFromClient(draggable, newLeftClient, newTopClient);
+                        // finalize current path and keep it visible
+                        currentPolyline && currentPolyline.classList.add('finishedPath');
+                        currentPolyline = null;
+                        currentPoints = [];
+                        showResetButton();
+                    }, 10);
+                } else {
+                    // not snapped: fade and remove the current polyline
+                    if(currentPolyline){
+                        currentPolyline.classList.add('pathFade');
+                        setTimeout(()=>{ try{ svg.removeChild(currentPolyline); }catch(_){}; currentPolyline = null; currentPoints = []; dot.setAttribute('cx', -100); dot.setAttribute('cy', -100); }, 360);
+                    }
+                    // auto reset to initial position
+                    draggable.classList.add('snapping');
+                    const stageRect = stage.getBoundingClientRect();
+                    const newLeftClient = stageRect.left + initPos.draggable.leftPct * stageRect.width;
+                    const newTopClient = stageRect.top + initPos.draggable.topPct * stageRect.height;
+                    setTimeout(()=>{ setButtonPositionFromClient(draggable, newLeftClient, newTopClient); }, 10);
+                }
+            }
+
+            // 初始化位置：计算当前元素在舞台的归一化百分比位置，并在窗口 resize 时依据此百分比分配位置
+            // 这样可保证在视觉上按钮在不同分辨率/窗口大小下保持一致的相对位置
+            function initPositions(){
+                // compute normalized positions based on current layout and store them
+                const d = draggable.getBoundingClientRect();
+                const t = target.getBoundingClientRect();
+                const stageRect = stage.getBoundingClientRect();
+                initPos.draggable.leftPct = (d.left - stageRect.left) / stageRect.width;
+                initPos.draggable.topPct = (d.top - stageRect.top) / stageRect.height;
+                initPos.target.leftPct = (t.left - stageRect.left) / stageRect.width;
+                initPos.target.topPct = (t.top - stageRect.top) / stageRect.height;
+                applyNormalizedPositions();
+            }
+            initPositions();
+
+            // bind: reset button 点击事件，用户点击时才复位
+            // 复位会使用保存在 initPos 的相对位置来计算绝对 client 坐标并移动按钮
+            // 虽然 DOM 中也可能存在其他条目（如历史路径），这里不做清除操作
+            // 因此此 action 的效果仅在按钮位置改变时展示
+            // reset button click
+            resetBtn.addEventListener('click', ()=>{ resetToInitial(); });
+
+            // 绑定事件：draggable 使用 pointer 事件进行拖放交互
+            draggable.addEventListener('pointerdown', startDrag);
+
+            // click interaction for target: if snapped, release on click (optional)
+            target.addEventListener('click', ()=>{
+                // if draggable is currently over target, lift it slightly
+                // No-op: this is optional UI
+            });
+        })();
+    </script>
+</body>
+</html>
